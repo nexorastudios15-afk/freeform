@@ -66,7 +66,11 @@ public class MainActivity extends Activity {
         button((Shell.granted() ? "✓ " : "") + "2. Izin Shizuku", () -> {
             if (!Shizuku.pingBinder()) { toast("Jalankan aplikasi Shizuku dulu"); return; }
             if (!Shell.granted()) Shizuku.requestPermission(1);
-            else { Shell.bind(this); toast("Shizuku siap"); }
+            else {
+                Shell.bind(this);
+                toast("Menyambungkan...");
+                list.postDelayed(() -> toast(Shell.status()), 4000);
+            }
         });
         button("3. Anti-kill (baterai)", () ->
                 startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, me)));

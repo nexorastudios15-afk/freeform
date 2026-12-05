@@ -100,7 +100,7 @@ public class PanelService extends Service {
     private void open(ResolveInfo app, String label) {
         if (Shell.service == null) {
             Shell.bind(this);
-            Toast.makeText(this, "Shizuku belum siap, coba lagi", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, Shell.status(), Toast.LENGTH_LONG).show();
             return;
         }
         hidePanel();
