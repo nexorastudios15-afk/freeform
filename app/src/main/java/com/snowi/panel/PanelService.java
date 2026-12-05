@@ -31,7 +31,6 @@ public class PanelService extends Service {
                 .build();
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(1, n);
-        Shell.bind(this);
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) { addEdge(); return START_STICKY; }
@@ -55,7 +54,6 @@ public class PanelService extends Service {
 
     private void toggle() {
         if (panel != null) { hidePanel(); return; }
-        Shell.bind(this);
         int columns = getSharedPreferences("p", 0).getInt("col", 2);
         PackageManager pm = getPackageManager();
         List<ResolveInfo> apps = pm.queryIntentActivities(
@@ -98,9 +96,8 @@ public class PanelService extends Service {
     }
 
     private void open(ResolveInfo app, String label) {
-        if (Shell.service == null) {
-            Shell.bind(this);
-            Toast.makeText(this, Shell.status(), Toast.LENGTH_LONG).show();
+        if (!Shell.granted()) {
+            Toast.makeText(this, "Shizuku mati atau izin belum diberikan", Toast.LENGTH_LONG).show();
             return;
         }
         hidePanel();

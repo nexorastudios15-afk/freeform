@@ -67,9 +67,7 @@ public class MainActivity extends Activity {
             if (!Shizuku.pingBinder()) { toast("Jalankan aplikasi Shizuku dulu"); return; }
             if (!Shell.granted()) Shizuku.requestPermission(1);
             else {
-                Shell.bind(this);
-                toast("Menyambungkan...");
-                list.postDelayed(() -> toast(Shell.status()), 4000);
+                toast(Shell.status());
             }
         });
         button("3. Anti-kill (baterai)", () ->

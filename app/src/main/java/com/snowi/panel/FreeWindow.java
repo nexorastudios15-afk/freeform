@@ -62,8 +62,7 @@ class FreeWindow implements TextureView.SurfaceTextureListener {
         min.setOnClickListener(v -> minimize(label));
         close.setOnClickListener(v -> close());
         back.setOnClickListener(v -> {
-            try { if (Shell.service != null && display != null) Shell.service.back(display.getDisplay().getDisplayId()); }
-            catch (Exception ignored) { }
+            if (display != null) Shell.back(display.getDisplay().getDisplayId());
         });
         resizeHandle(resize);
         screen.setOnTouchListener((v, e) -> { forward(e); return true; });
@@ -169,7 +168,7 @@ class FreeWindow implements TextureView.SurfaceTextureListener {
     }
 
     private void forward(MotionEvent e) {
-        if (Shell.service == null || display == null) return;
+        if (display == null) return;
         int n = e.getPointerCount();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[n];
@@ -182,7 +181,8 @@ class FreeWindow implements TextureView.SurfaceTextureListener {
         }
         MotionEvent out = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), e.getAction(), n, props, coords,
                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
-        try { Shell.service.touch(out, display.getDisplay().getDisplayId()); } catch (Exception ignored) { }
+        if (!Shell.send(out, display.getDisplay().getDisplayId()) && e.getActionMasked() == MotionEvent.ACTION_DOWN)
+            Toast.makeText(c, "Sentuhan gagal dikirim", Toast.LENGTH_SHORT).show();
         out.recycle();
     }
 
@@ -196,11 +196,8 @@ class FreeWindow implements TextureView.SurfaceTextureListener {
         display = c.getSystemService(DisplayManager.class).createVirtualDisplay("snowi-free", w, h, dpi(), surface,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
         int id = display.getDisplay().getDisplayId();
-        IShell shell = Shell.service;
         new Thread(() -> {
-            String result;
-            try { result = shell.run("am start --display " + id + " -f 0x18000000 -n '" + component + "'"); }
-            catch (Exception e) { result = "Error: " + e; }
+            String result = Shell.run("am start --display " + id + " -f 0x18000000 -n '" + component + "'");
             if (result.contains("Error") || result.contains("Exception")) {
                 String msg = result;
                 root.post(() -> { Toast.makeText(c, msg, Toast.LENGTH_LONG).show(); close(); });

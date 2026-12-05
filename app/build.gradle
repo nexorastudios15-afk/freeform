@@ -2,11 +2,11 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.snowi.panel'
     compileSdk 34
-    defaultConfig { applicationId 'com.snowi.panel'; minSdk 29; targetSdk 34; versionCode 2; versionName '1.1' }
-    buildFeatures { aidl true }
+    defaultConfig { applicationId 'com.snowi.panel'; minSdk 29; targetSdk 34; versionCode 3; versionName '1.2' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {
+    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:4.3'
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
 }
