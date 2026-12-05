@@ -79,6 +79,11 @@ public class MainActivity extends Activity {
             else { startForegroundService(i); PanelService.running = true; }
             render();
         });
+        boolean system = getSharedPreferences("p", 0).getBoolean("system", false);
+        button(system ? "Mode: Freeform sistem" : "Mode: Jendela monokrom", () -> {
+            getSharedPreferences("p", 0).edit().putBoolean("system", !system).apply();
+            render();
+        });
         button("Segarkan status", this::render);
         slider("Lebar garis", "w", 5, 120, 6);
         slider("Tinggi garis", "h", 5, 120, 90);

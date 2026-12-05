@@ -197,7 +197,7 @@ class FreeWindow implements TextureView.SurfaceTextureListener {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
         int id = display.getDisplay().getDisplayId();
         new Thread(() -> {
-            String result = Shell.run("am start --display " + id + " -f 0x18000000 -n '" + component + "'");
+            String result = Shell.run("am start -S --display " + id + " -f 0x18000000 -n '" + component + "'");
             if (result.contains("Error") || result.contains("Exception")) {
                 String msg = result;
                 root.post(() -> { Toast.makeText(c, msg, Toast.LENGTH_LONG).show(); close(); });
