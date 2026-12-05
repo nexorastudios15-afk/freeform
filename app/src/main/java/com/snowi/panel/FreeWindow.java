@@ -1,220 +1,243 @@
 package com.snowi.panel;
 
-import android.animation.ValueAnimator;
 import android.content.Context;
-import android.graphics.SurfaceTexture;
-import android.hardware.display.DisplayManager;
-import android.hardware.display.VirtualDisplay;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.*;
-import android.view.animation.DecelerateInterpolator;
 import android.widget.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicReference;
 
-/** Jendela freeform: aplikasi dirender ke VirtualDisplay di dalam overlay kita. */
-class FreeWindow implements TextureView.SurfaceTextureListener {
+/** Jendela freeform bawaan + bar monokrom kita yang menempel di atasnya. */
+class FreeWindow {
     private final Context c;
     private final WindowManager wm;
-    private final String component;
+    private final String component, pkg, label;
     private final Runnable onClosed;
-    private final LinearLayout root;
-    private final TextureView screen;
-    private final WindowManager.LayoutParams lp;
-    private VirtualDisplay display;
-    private Surface surface;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final AtomicReference<Rect> pending = new AtomicReference<>();
+    private final Rect bounds = new Rect();
+    private final LinearLayout bar;
+    private final TextView corner;
+    private final WindowManager.LayoutParams barLp, cornerLp;
+    private final int barH, cornerSize;
     private View bubble;
-    private ValueAnimator anim;
-    private boolean framePending, closed;
+    private volatile int taskId;
+    private volatile boolean closed;
+    private boolean dragging, framePending;
+    private int missing;
+    private long quietUntil;
 
     FreeWindow(Context c, String component, String label, Runnable onClosed) {
-        this.c = c; this.component = component; this.onClosed = onClosed;
+        this.c = c; this.component = component; this.label = label; this.onClosed = onClosed;
+        pkg = component.substring(0, component.indexOf('/'));
         wm = c.getSystemService(WindowManager.class);
         DisplayMetrics m = c.getResources().getDisplayMetrics();
         int w = (int) (m.widthPixels * 0.72f), h = (int) (m.heightPixels * 0.55f);
+        int left = (m.widthPixels - w) / 2, top = (m.heightPixels - h) / 2;
+        bounds.set(left, top, left + w, top + h);
+        barH = Ui.dp(c, 38);
+        cornerSize = Ui.dp(c, 36);
 
-        root = new LinearLayout(c);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(Ui.box(c, Ui.BLACK, 22));
-        root.setClipToOutline(true);
-        root.setPadding(Ui.dp(c, 1), Ui.dp(c, 1), Ui.dp(c, 1), Ui.dp(c, 1));
-
-        LinearLayout bar = new LinearLayout(c);
-        TextView min = Ui.text(c, "−", 22), close = Ui.text(c, "×", 22), grip = Ui.text(c, "━━━", 14);
+        bar = new LinearLayout(c);
+        bar.setBackground(Ui.box(c, Ui.BLACK, 18));
+        TextView min = Ui.text(c, "−", 22), grip = Ui.text(c, "━━━", 14), close = Ui.text(c, "×", 22);
         bar.addView(min, new LinearLayout.LayoutParams(Ui.dp(c, 52), -1));
         bar.addView(grip, new LinearLayout.LayoutParams(0, -1, 1));
         bar.addView(close, new LinearLayout.LayoutParams(Ui.dp(c, 52), -1));
-        root.addView(bar, new LinearLayout.LayoutParams(-1, Ui.dp(c, 38)));
+        corner = Ui.text(c, "◢", 14);
+        corner.setBackground(Ui.box(c, Ui.DARK, 12));
 
-        screen = new TextureView(c);
-        screen.setSurfaceTextureListener(this);
-        root.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
-
-        LinearLayout bottom = new LinearLayout(c);
-        TextView back = Ui.text(c, "‹", 20), resize = Ui.text(c, "◢", 14);
-        bottom.addView(back, new LinearLayout.LayoutParams(Ui.dp(c, 52), -1));
-        bottom.addView(new View(c), new LinearLayout.LayoutParams(0, -1, 1));
-        bottom.addView(resize, new LinearLayout.LayoutParams(Ui.dp(c, 52), -1));
-        root.addView(bottom, new LinearLayout.LayoutParams(-1, Ui.dp(c, 30)));
-
-        lp = Ui.overlay(w, h, (m.widthPixels - w) / 2, (m.heightPixels - h) / 2);
-        wm.addView(root, lp);
-
-        drag(grip, root, lp, true);
-        min.setOnClickListener(v -> minimize(label));
+        barLp = place(w, barH);
+        cornerLp = place(cornerSize, cornerSize);
+        position();
+        wm.addView(bar, barLp);
+        wm.addView(corner, cornerLp);
+        handle(grip, false);
+        handle(corner, true);
+        min.setOnClickListener(v -> minimize());
         close.setOnClickListener(v -> close());
-        back.setOnClickListener(v -> {
-            if (display != null) Shell.back(display.getDisplay().getDisplayId());
-        });
-        resizeHandle(resize);
-        screen.setOnTouchListener((v, e) -> { forward(e); return true; });
+        launch(true);
     }
 
-    /** Update posisi maksimal sekali per frame supaya geser mulus. */
-    private void schedule(View view, WindowManager.LayoutParams p) {
-        if (framePending) return;
-        framePending = true;
-        Choreographer.getInstance().postFrameCallback(t -> {
-            framePending = false;
-            if (view.isAttachedToWindow()) wm.updateViewLayout(view, p);
+    private WindowManager.LayoutParams place(int w, int h) {
+        WindowManager.LayoutParams p = Ui.overlay(w, h, 0, 0);
+        p.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (Build.VERSION.SDK_INT >= 30) {
+            p.setFitInsetsTypes(0);
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        }
+        return p;
+    }
+
+    private void position() {
+        barLp.x = bounds.left; barLp.y = bounds.top - barH; barLp.width = bounds.width();
+        cornerLp.x = bounds.right - cornerSize / 2; cornerLp.y = bounds.bottom - cornerSize / 2;
+    }
+
+    private void update() {
+        position();
+        if (bar.isAttachedToWindow()) wm.updateViewLayout(bar, barLp);
+        if (corner.isAttachedToWindow()) wm.updateViewLayout(corner, cornerLp);
+    }
+
+    private void show(boolean visible) {
+        int v = visible ? View.VISIBLE : View.GONE;
+        bar.setVisibility(v); corner.setVisibility(v);
+    }
+
+    /** Hanya posisi terbaru yang dikirim, supaya tidak antre dan patah-patah. */
+    private void push(int mode) {
+        if (taskId == 0 || closed) return;
+        if (pending.getAndSet(new Rect(bounds)) != null && mode != 2) return;
+        worker.execute(() -> {
+            Rect r = pending.getAndSet(null);
+            if (r != null && !closed) Shell.resize(taskId, r, mode);
         });
     }
 
-    private void drag(View handle, View target, WindowManager.LayoutParams p, boolean keepVisible) {
-        final float[] s = new float[4];
-        final boolean[] moved = new boolean[1];
-        int slop = ViewConfiguration.get(c).getScaledTouchSlop();
-        handle.setOnTouchListener((v, e) -> {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    if (anim != null) anim.cancel();
-                    s[0] = e.getRawX(); s[1] = e.getRawY(); s[2] = p.x; s[3] = p.y; moved[0] = false;
-                    break;
-                case MotionEvent.ACTION_MOVE:
-                    float dx = e.getRawX() - s[0], dy = e.getRawY() - s[1];
-                    if (Math.hypot(dx, dy) > slop) moved[0] = true;
-                    p.x = Math.round(s[2] + dx); p.y = Math.round(s[3] + dy);
-                    schedule(target, p);
-                    break;
-                case MotionEvent.ACTION_UP:
-                    if (!moved[0]) v.performClick();
-                    // fallthrough
-                case MotionEvent.ACTION_CANCEL:
-                    if (keepVisible) settle(target, p);
-                    break;
+    private void launch(boolean fresh) {
+        quietUntil = Long.MAX_VALUE;
+        worker.execute(() -> {
+            String out = Shell.run("settings put global enable_freeform_support 1; "
+                    + "settings put global force_resizable_activities 1; "
+                    + "am start " + (fresh ? "-S " : "") + "--windowingMode 5 -f 0x10000000 -n '" + component + "'");
+            Shell.Task found = null;
+            for (int i = 0; i < 20 && !closed; i++) {
+                Shell.Task t = Shell.find(pkg);
+                if (t != null && t.id != 0) { found = t; break; }
+                try { Thread.sleep(250); } catch (InterruptedException e) { return; }
+            }
+            if (closed) return;
+            if (found == null) {
+                main.post(() -> { Toast.makeText(c, "Jendela tidak ditemukan\n" + out, Toast.LENGTH_LONG).show(); close(); });
+                return;
+            }
+            taskId = found.id;
+            Rect target = new Rect(bounds);
+            Shell.resize(taskId, target, 2);
+            main.post(() -> {
+                missing = 0;
+                quietUntil = System.currentTimeMillis() + 1500;
+                main.removeCallbacks(watch);
+                main.postDelayed(watch, 1500);
+            });
+        });
+    }
+
+    /** Samakan bar dengan jendela asli (digeser sistem, ditutup, atau tertutup aplikasi lain). */
+    private final Runnable watch = new Runnable() {
+        @Override public void run() {
+            if (closed || bubble != null) return;
+            worker.execute(() -> {
+                Shell.Task t = Shell.find(pkg);
+                main.post(() -> {
+                    if (closed || bubble != null || t == null || dragging || System.currentTimeMillis() < quietUntil) return;
+                    if (t.id == 0) { if (++missing >= 2) dispose(); return; }
+                    missing = 0;
+                    taskId = t.id;
+                    show(t.visible);
+                    if (t.visible && t.bounds != null && !t.bounds.isEmpty() && !t.bounds.equals(bounds)) {
+                        bounds.set(t.bounds);
+                        update();
+                    }
+                });
+            });
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    private void handle(View v, boolean resize) {
+        final float[] s = new float[2];
+        final Rect start = new Rect();
+        v.setOnTouchListener((view, e) -> {
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                dragging = true;
+                s[0] = e.getRawX(); s[1] = e.getRawY(); start.set(bounds);
+                return true;
+            }
+            DisplayMetrics m = c.getResources().getDisplayMetrics();
+            int dx = Math.round(e.getRawX() - s[0]), dy = Math.round(e.getRawY() - s[1]);
+            if (resize) {
+                bounds.right = start.left + Math.max(Ui.dp(c, 220), start.width() + dx);
+                bounds.bottom = start.top + Math.max(Ui.dp(c, 300), start.height() + dy);
+            } else {
+                int edge = Ui.dp(c, 80), w = start.width(), h = start.height();
+                int left = Math.max(edge - w, Math.min(start.left + dx, m.widthPixels - edge));
+                int top = Math.max(barH, Math.min(start.top + dy, m.heightPixels - edge));
+                bounds.set(left, top, left + w, top + h);
+            }
+            boolean end = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+            if (end) {
+                dragging = false;
+                quietUntil = System.currentTimeMillis() + 1200;
+                update(); push(2);
+            } else if (!framePending) {
+                framePending = true;
+                Choreographer.getInstance().postFrameCallback(t -> {
+                    framePending = false;
+                    if (closed || !dragging) return;
+                    update(); push(1);
+                });
             }
             return true;
         });
     }
 
-    private void settle(View view, WindowManager.LayoutParams p) {
-        DisplayMetrics m = c.getResources().getDisplayMetrics();
-        int fromX = p.x, fromY = p.y, edge = Ui.dp(c, 80);
-        int toX = Math.max(edge - p.width, Math.min(p.x, m.widthPixels - edge));
-        int toY = Math.max(0, Math.min(p.y, m.heightPixels - edge));
-        if (toX == fromX && toY == fromY) return;
-        anim = ValueAnimator.ofFloat(0, 1).setDuration(220);
-        anim.setInterpolator(new DecelerateInterpolator());
-        anim.addUpdateListener(a -> {
-            float f = (float) a.getAnimatedValue();
-            p.x = Math.round(fromX + (toX - fromX) * f); p.y = Math.round(fromY + (toY - fromY) * f);
-            if (view.isAttachedToWindow()) wm.updateViewLayout(view, p);
-        });
-        anim.start();
-    }
-
-    private void resizeHandle(View handle) {
-        final float[] s = new float[4];
-        handle.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                s[0] = e.getRawX(); s[1] = e.getRawY(); s[2] = lp.width; s[3] = lp.height;
-            } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                lp.width = Math.max(Ui.dp(c, 200), Math.round(s[2] + e.getRawX() - s[0]));
-                lp.height = Math.max(Ui.dp(c, 280), Math.round(s[3] + e.getRawY() - s[1]));
-                schedule(root, lp);
-            }
-            return true;
-        });
-    }
-
-    private void minimize(String label) {
-        if (bubble != null) return;
-        lp.alpha = 0f;
-        lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        wm.updateViewLayout(root, lp);
+    private void minimize() {
+        if (bubble != null || taskId == 0) return;
+        int id = taskId;
         TextView b = Ui.text(c, label.isEmpty() ? "?" : label.substring(0, 1).toUpperCase(), 20);
         b.setBackground(Ui.box(c, Ui.DARK, 28));
-        WindowManager.LayoutParams p = Ui.overlay(Ui.dp(c, 52), Ui.dp(c, 52), Ui.dp(c, 12), Ui.dp(c, 160));
         bubble = b;
+        show(false);
+        main.removeCallbacks(watch);
+        worker.execute(() -> {
+            if (!Shell.toBack(id)) main.post(() -> Toast.makeText(c, "Minimize ditolak sistem", Toast.LENGTH_SHORT).show());
+        });
+        WindowManager.LayoutParams p = Ui.overlay(Ui.dp(c, 52), Ui.dp(c, 52), Ui.dp(c, 12), Ui.dp(c, 160));
         wm.addView(b, p);
-        drag(b, b, p, false);
-        b.setOnClickListener(v -> restore());
-    }
-
-    private void restore() {
-        if (bubble == null) return;
-        wm.removeView(bubble); bubble = null;
-        lp.alpha = 1f;
-        lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        wm.updateViewLayout(root, lp);
+        final float[] s = new float[4];
+        final boolean[] moved = new boolean[1];
+        b.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                s[0] = e.getRawX(); s[1] = e.getRawY(); s[2] = p.x; s[3] = p.y; moved[0] = false;
+            } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                float dx = e.getRawX() - s[0], dy = e.getRawY() - s[1];
+                if (Math.hypot(dx, dy) > ViewConfiguration.get(c).getScaledTouchSlop()) moved[0] = true;
+                if (moved[0]) { p.x = Math.round(s[2] + dx); p.y = Math.round(s[3] + dy); wm.updateViewLayout(v, p); }
+            } else if (e.getActionMasked() == MotionEvent.ACTION_UP && !moved[0]) {
+                wm.removeView(v);
+                bubble = null;
+                show(true);
+                launch(false);
+            }
+            return true;
+        });
     }
 
     void close() {
+        int id = taskId;
+        if (closed) return;
+        if (id != 0) worker.execute(() -> Shell.remove(id));
+        dispose();
+    }
+
+    /** Hapus overlay saja. */
+    void dispose() {
         if (closed) return;
         closed = true;
-        if (anim != null) anim.cancel();
-        if (display != null) { display.release(); display = null; }
+        main.removeCallbacks(watch);
         if (bubble != null) { wm.removeView(bubble); bubble = null; }
-        wm.removeView(root);
+        wm.removeView(bar);
+        wm.removeView(corner);
+        worker.shutdown();
         onClosed.run();
     }
-
-    private void forward(MotionEvent e) {
-        if (display == null) return;
-        int n = e.getPointerCount();
-        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
-        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[n];
-        for (int i = 0; i < n; i++) {
-            props[i] = new MotionEvent.PointerProperties();
-            coords[i] = new MotionEvent.PointerCoords();
-            e.getPointerProperties(i, props[i]);
-            e.getPointerCoords(i, coords[i]);
-            coords[i].x = e.getX(i); coords[i].y = e.getY(i);
-        }
-        MotionEvent out = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), e.getAction(), n, props, coords,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
-        if (!Shell.send(out, display.getDisplay().getDisplayId()) && e.getActionMasked() == MotionEvent.ACTION_DOWN)
-            Toast.makeText(c, "Sentuhan gagal dikirim", Toast.LENGTH_SHORT).show();
-        out.recycle();
-    }
-
-    private int dpi() { return (int) (c.getResources().getDisplayMetrics().densityDpi * 0.72f); }
-
-    @Override public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
-        if (closed) return;
-        st.setDefaultBufferSize(w, h);
-        surface = new Surface(st);
-        if (display != null) { display.setSurface(surface); return; }
-        display = c.getSystemService(DisplayManager.class).createVirtualDisplay("snowi-free", w, h, dpi(), surface,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION);
-        int id = display.getDisplay().getDisplayId();
-        new Thread(() -> {
-            String result = Shell.run("am start -S --display " + id + " -f 0x18000000 -n '" + component + "'");
-            if (result.contains("Error") || result.contains("Exception")) {
-                String msg = result;
-                root.post(() -> { Toast.makeText(c, msg, Toast.LENGTH_LONG).show(); close(); });
-            }
-        }).start();
-    }
-
-    @Override public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
-        st.setDefaultBufferSize(w, h);
-        if (display != null) display.resize(w, h, dpi());
-    }
-
-    @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
-        if (display != null) display.setSurface(null);
-        if (surface != null) { surface.release(); surface = null; }
-        return true;
-    }
-
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture st) { }
 }

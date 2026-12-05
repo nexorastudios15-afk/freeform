@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.snowi.panel'
     compileSdk 34
-    defaultConfig { applicationId 'com.snowi.panel'; minSdk 29; targetSdk 34; versionCode 4; versionName '1.3' }
+    defaultConfig { applicationId 'com.snowi.panel'; minSdk 29; targetSdk 34; versionCode 5; versionName '2.0' }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {

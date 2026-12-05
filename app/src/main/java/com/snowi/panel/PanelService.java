@@ -103,23 +103,13 @@ public class PanelService extends Service {
         hidePanel();
         String component = app.activityInfo.packageName + "/" + app.activityInfo.name;
         if (app.activityInfo.packageName.equals(getPackageName())) return;
-        if (getSharedPreferences("p", 0).getBoolean("system", false)) {
-            new Thread(() -> {
-                String out = Shell.run("settings put global enable_freeform_support 1; "
-                        + "settings put global force_resizable_activities 1; "
-                        + "am start -S --windowingMode 5 -f 0x18000000 -n '" + component + "'");
-                if (out.contains("Error") || out.contains("Exception"))
-                    new android.os.Handler(getMainLooper()).post(() -> Toast.makeText(this, out, Toast.LENGTH_LONG).show());
-            }).start();
-            return;
-        }
         if (windows.containsKey(component)) windows.get(component).close();
         windows.put(component, new FreeWindow(this, component, label, () -> windows.remove(component)));
     }
 
     @Override public void onDestroy() {
         running = false;
-        for (FreeWindow w : new ArrayList<>(windows.values())) w.close();
+        for (FreeWindow w : new ArrayList<>(windows.values())) w.dispose();
         hidePanel();
         if (edge != null) wm.removeView(edge);
         super.onDestroy();

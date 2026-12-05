@@ -13,9 +13,9 @@ Buka tab Actions di repo, tunggu hijau, unduh artifact `SmartPanel-apk`.
 2. Buka Smart Panel, beri izin 1, 2, 3, lalu Nyalakan Panel.
 3. Ketuk garis tepi, pilih aplikasi.
 
-Kontrol: `−` jadi gelembung, `×` tutup, `━` geser, `‹` kembali, `◢` ubah ukuran.
+Kontrol: `−` jadi gelembung, `×` tutup, `━` geser, `◢` ubah ukuran.
 
 ## Catatan
-- Android 10+. Dukungan tergantung ROM.
-- Keyboard di dalam jendela freeform mungkin tidak muncul.
-- APK debug dari build berbeda: uninstall versi lama sebelum pasang.
+- Memakai freeform bawaan Android; bar monokrom ditempel di atasnya.
+- Setelah pertama kali dipakai, restart HP jika aplikasi masih terbuka penuh.
+- Teknik pemindahan jendela terinspirasi FreeformShell (c) 2026 Ayush, Apache 2.0: https://github.com/bravoyush/FreeformShell
